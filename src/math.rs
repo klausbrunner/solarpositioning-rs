@@ -2,30 +2,80 @@
 
 #![allow(clippy::many_single_char_names)]
 
-/// Mathematical constants
-pub const PI: f64 = core::f64::consts::PI;
+#[cfg(not(feature = "std"))]
+pub use libm::{
+    acos, asin, atan, atan2, cos, floor, fma as mul_add, sin, sincos as sin_cos, sqrt, tan,
+};
+#[cfg(feature = "std")]
+pub use native::*;
 
-/// Converts degrees to radians.
-#[inline]
-pub const fn degrees_to_radians(degrees: f64) -> f64 {
-    degrees.to_radians()
-}
+#[cfg(feature = "std")]
+mod native {
+    #[inline]
+    pub fn sin(x: f64) -> f64 {
+        x.sin()
+    }
 
-/// Converts radians to degrees.
-#[inline]
-pub const fn radians_to_degrees(radians: f64) -> f64 {
-    radians.to_degrees()
+    #[inline]
+    pub fn cos(x: f64) -> f64 {
+        x.cos()
+    }
+
+    #[inline]
+    pub fn sin_cos(x: f64) -> (f64, f64) {
+        x.sin_cos()
+    }
+
+    #[inline]
+    pub fn tan(x: f64) -> f64 {
+        x.tan()
+    }
+
+    #[inline]
+    pub fn asin(x: f64) -> f64 {
+        x.asin()
+    }
+
+    #[inline]
+    pub fn acos(x: f64) -> f64 {
+        x.acos()
+    }
+
+    #[inline]
+    pub fn atan(x: f64) -> f64 {
+        x.atan()
+    }
+
+    #[inline]
+    pub fn atan2(y: f64, x: f64) -> f64 {
+        y.atan2(x)
+    }
+
+    #[inline]
+    pub fn sqrt(x: f64) -> f64 {
+        x.sqrt()
+    }
+
+    #[inline]
+    pub fn floor(x: f64) -> f64 {
+        x.floor()
+    }
+
+    #[inline]
+    pub fn mul_add(x: f64, a: f64, b: f64) -> f64 {
+        x.mul_add(a, b)
+    }
 }
 
 /// Computes the Euclidean remainder, mapping a rounded upper boundary to zero.
 pub fn rem_euclid(x: f64, modulus: f64) -> f64 {
     let remainder = x % modulus;
     let positive = if remainder < 0.0 {
-        remainder + abs(modulus)
+        remainder + modulus.abs()
     } else {
         remainder
     };
-    if positive == abs(modulus) {
+    if positive == modulus.abs() {
         0.0
     } else {
         positive
@@ -51,129 +101,6 @@ pub fn polynomial(coeffs: &[f64], x: f64) -> f64 {
         result = mul_add(result, x, coeff);
     }
     result
-}
-
-/// Returns the absolute value of x.
-#[inline]
-pub const fn abs(x: f64) -> f64 {
-    x.abs()
-}
-
-/// Returns x with the sign of y.
-#[inline]
-pub const fn copysign(x: f64, y: f64) -> f64 {
-    x.copysign(y)
-}
-
-/// Computes sin(x) using the appropriate function for the compilation target.
-#[inline]
-pub fn sin(x: f64) -> f64 {
-    #[cfg(feature = "std")]
-    return x.sin();
-
-    #[cfg(not(feature = "std"))]
-    return libm::sin(x);
-}
-
-/// Computes cos(x) using the appropriate function for the compilation target.
-#[inline]
-pub fn cos(x: f64) -> f64 {
-    #[cfg(feature = "std")]
-    return x.cos();
-
-    #[cfg(not(feature = "std"))]
-    return libm::cos(x);
-}
-
-/// Computes sin(x) and cos(x) together using the appropriate function for the
-/// compilation target.
-#[inline]
-pub fn sin_cos(x: f64) -> (f64, f64) {
-    #[cfg(feature = "std")]
-    return x.sin_cos();
-
-    #[cfg(not(feature = "std"))]
-    return libm::sincos(x);
-}
-
-/// Computes tan(x) using the appropriate function for the compilation target.
-#[inline]
-pub fn tan(x: f64) -> f64 {
-    #[cfg(feature = "std")]
-    return x.tan();
-
-    #[cfg(not(feature = "std"))]
-    return libm::tan(x);
-}
-
-/// Computes asin(x) using the appropriate function for the compilation target.
-#[inline]
-pub fn asin(x: f64) -> f64 {
-    #[cfg(feature = "std")]
-    return x.asin();
-
-    #[cfg(not(feature = "std"))]
-    return libm::asin(x);
-}
-
-/// Computes acos(x) using the appropriate function for the compilation target.
-#[inline]
-pub fn acos(x: f64) -> f64 {
-    #[cfg(feature = "std")]
-    return x.acos();
-
-    #[cfg(not(feature = "std"))]
-    return libm::acos(x);
-}
-
-/// Computes atan(x) using the appropriate function for the compilation target.
-#[inline]
-pub fn atan(x: f64) -> f64 {
-    #[cfg(feature = "std")]
-    return x.atan();
-
-    #[cfg(not(feature = "std"))]
-    return libm::atan(x);
-}
-
-/// Computes atan2(y, x) using the appropriate function for the compilation target.
-#[inline]
-pub fn atan2(y: f64, x: f64) -> f64 {
-    #[cfg(feature = "std")]
-    return y.atan2(x);
-
-    #[cfg(not(feature = "std"))]
-    return libm::atan2(y, x);
-}
-
-/// Computes sqrt(x) using the appropriate function for the compilation target.
-#[inline]
-pub fn sqrt(x: f64) -> f64 {
-    #[cfg(feature = "std")]
-    return x.sqrt();
-
-    #[cfg(not(feature = "std"))]
-    return libm::sqrt(x);
-}
-
-/// Computes floor(x) using the appropriate function for the compilation target.
-#[inline]
-pub fn floor(x: f64) -> f64 {
-    #[cfg(feature = "std")]
-    return x.floor();
-
-    #[cfg(not(feature = "std"))]
-    return libm::floor(x);
-}
-
-/// Computes (x * a) + b with only one rounding error (fused multiply-add).
-#[inline]
-pub fn mul_add(x: f64, a: f64, b: f64) -> f64 {
-    #[cfg(feature = "std")]
-    return x.mul_add(a, b);
-
-    #[cfg(not(feature = "std"))]
-    return libm::fma(x, a, b);
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! Core data types for solar positioning calculations.
 
-use crate::Result;
-use crate::error::{check_azimuth, check_pressure, check_temperature, check_zenith_angle};
+use crate::math::normalize_degrees_0_to_360;
+use crate::{Error, Result};
 
 const SUNRISE_SUNSET_ELEVATION: f64 = -50.0 / 60.0;
 
@@ -121,8 +121,13 @@ impl RefractionCorrection {
     /// assert_eq!(correction.temperature(), 15.0);
     /// ```
     pub fn new(pressure: f64, temperature: f64) -> Result<Self> {
-        check_pressure(pressure)?;
-        check_temperature(temperature)?;
+        if !pressure.is_finite() || pressure <= 0.0 || pressure > 2000.0 {
+            return Err(Error::InvalidPressure { value: pressure });
+        }
+        // The refraction formula divides by 273 + temperature.
+        if !temperature.is_finite() || temperature <= -273.0 || temperature > 100.0 {
+            return Err(Error::InvalidTemperature { value: temperature });
+        }
         Ok(Self {
             pressure,
             temperature,
@@ -193,12 +198,25 @@ impl SolarPosition {
     /// assert_eq!(position.elevation_angle(), 60.0);
     /// ```
     pub fn new(azimuth: f64, zenith_angle: f64) -> Result<Self> {
-        let normalized_azimuth = check_azimuth(azimuth)?;
-        let validated_zenith = check_zenith_angle(zenith_angle)?;
+        if !azimuth.is_finite() {
+            return Err(Error::ComputationError {
+                message: "azimuth is not finite",
+            });
+        }
+        if !zenith_angle.is_finite() {
+            return Err(Error::ComputationError {
+                message: "zenith angle is not finite",
+            });
+        }
+        if !(0.0..=180.0).contains(&zenith_angle) {
+            return Err(Error::ComputationError {
+                message: "zenith angle must be between 0° and 180°",
+            });
+        }
 
         Ok(Self {
-            azimuth: normalized_azimuth,
-            zenith_angle: validated_zenith,
+            azimuth: normalize_degrees_0_to_360(azimuth),
+            zenith_angle,
         })
     }
 
@@ -270,55 +288,40 @@ mod tests {
     }
 
     #[test]
-    fn test_solar_position_creation() {
-        let pos = SolarPosition::new(180.0, 45.0).unwrap();
-        assert_eq!(pos.azimuth(), 180.0);
-        assert_eq!(pos.zenith_angle(), 45.0);
-        assert_eq!(pos.elevation_angle(), 45.0);
-        assert!(pos.is_sun_up());
-        assert!(!pos.is_sun_down());
-
-        // Test normalization
-        let pos = SolarPosition::new(-90.0, 90.0).unwrap();
-        assert_eq!(pos.azimuth(), 270.0);
-        assert_eq!(pos.elevation_angle(), 0.0);
-
-        // Test validation
-        assert!(SolarPosition::new(0.0, -1.0).is_err());
-        assert!(SolarPosition::new(0.0, 181.0).is_err());
+    fn solar_position_validates_angles() {
+        assert_eq!(SolarPosition::new(-90.0, 90.0).unwrap().azimuth(), 270.0);
+        for (azimuth, zenith) in [(f64::NAN, 90.0), (0.0, f64::NAN), (0.0, -1.0), (0.0, 181.0)] {
+            assert!(matches!(
+                SolarPosition::new(azimuth, zenith),
+                Err(Error::ComputationError { .. })
+            ));
+        }
     }
 
     #[test]
     fn test_solar_position_sun_state() {
-        let above_horizon = SolarPosition::new(180.0, 30.0).unwrap();
-        assert!(above_horizon.is_sun_up());
-        assert!(!above_horizon.is_sun_down());
-
-        let on_horizon = SolarPosition::new(180.0, 90.0).unwrap();
-        assert!(!on_horizon.is_sun_up());
-        assert!(on_horizon.is_sun_down());
-
-        let below_horizon = SolarPosition::new(180.0, 120.0).unwrap();
-        assert!(!below_horizon.is_sun_up());
-        assert!(below_horizon.is_sun_down());
+        for (zenith, up) in [(0.0, true), (90.0, false), (180.0, false)] {
+            let position = SolarPosition::new(180.0, zenith).unwrap();
+            assert_eq!(position.is_sun_up(), up);
+            assert_eq!(position.is_sun_down(), !up);
+        }
     }
 
     #[test]
-    fn test_refraction_correction() {
-        // Test standard conditions
-        let standard = RefractionCorrection::standard();
-        assert_eq!(standard.pressure(), 1013.25);
-        assert_eq!(standard.temperature(), 15.0);
-
-        // Test custom conditions
-        let custom = RefractionCorrection::new(1000.0, 20.0).unwrap();
-        assert_eq!(custom.pressure(), 1000.0);
-        assert_eq!(custom.temperature(), 20.0);
-
-        // Test validation
-        assert!(RefractionCorrection::new(-1.0, 15.0).is_err()); // Invalid pressure
-        assert!(RefractionCorrection::new(1013.25, -300.0).is_err()); // Invalid temperature
-        assert!(RefractionCorrection::new(3000.0, 15.0).is_err()); // Too high pressure
-        assert!(RefractionCorrection::new(1013.25, 150.0).is_err()); // Too high temperature
+    fn refraction_correction_validates_atmosphere() {
+        assert!(RefractionCorrection::new(2000.0, 100.0).is_ok());
+        assert!(RefractionCorrection::new(1013.25, -272.999).is_ok());
+        for pressure in [0.0, -1.0, 2001.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(
+                RefractionCorrection::new(pressure, 15.0),
+                Err(Error::InvalidPressure { .. })
+            ));
+        }
+        for temperature in [-273.15, -273.0, 101.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(
+                RefractionCorrection::new(1013.25, temperature),
+                Err(Error::InvalidTemperature { .. })
+            ));
+        }
     }
 }

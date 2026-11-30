@@ -202,17 +202,6 @@ mod tests {
     const EPSILON: f64 = 1e-10;
 
     #[test]
-    fn test_delta_t_modern_estimates() {
-        // Test some known ranges
-        let delta_t_2000 = estimate(2000.0).unwrap();
-        let delta_t_2020 = estimate(2020.0).unwrap();
-
-        assert!(delta_t_2000 > 60.0 && delta_t_2000 < 70.0);
-        assert!(delta_t_2020 > 65.0 && delta_t_2020 < 75.0);
-        assert!(delta_t_2020 > delta_t_2000); // ΔT is generally increasing
-    }
-
-    #[test]
     fn test_delta_t_adaptation_reference_values() {
         let cases = [
             (2000.0, 63.86),
@@ -296,6 +285,9 @@ mod tests {
 
     #[test]
     fn test_delta_t_date_helpers_at_updated_branches() {
+        for month in [0, 13] {
+            assert!(estimate_from_date(2024, month).is_err());
+        }
         for (year, month) in [(2014, 12), (2015, 1), (2026, 6), (2026, 7)] {
             let decimal_year = f64::from(year) + (f64::from(month) - 0.5) / 12.0;
             let expected = estimate(decimal_year).unwrap();
@@ -326,18 +318,5 @@ mod tests {
         assert!(estimate(-501.0).is_err());
         assert!(estimate(3001.0).is_err()); // Should fail beyond 3000
         assert!(estimate(f64::from_bits(3000.0_f64.to_bits() + 1)).is_err());
-    }
-
-    #[test]
-    fn test_delta_t_from_date() {
-        let delta_t = estimate_from_date(2024, 6).unwrap();
-        let delta_t_decimal = estimate(2024.5 - 1.0 / 24.0).unwrap(); // June = month 6, so (6-0.5)/12 ≈ 0.458
-
-        // Should be very close
-        assert!((delta_t - delta_t_decimal).abs() < 0.01);
-
-        // Test invalid month
-        assert!(estimate_from_date(2024, 13).is_err());
-        assert!(estimate_from_date(2024, 0).is_err());
     }
 }

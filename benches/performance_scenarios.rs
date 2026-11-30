@@ -41,25 +41,23 @@ fn benchmark_time_series_fixed_location(c: &mut Criterion) {
     let mut group = c.benchmark_group("time_series_fixed_location");
     group.sample_size(10);
     let start = "2023-06-21T00:00:00Z".parse::<Timestamp>().unwrap();
-    for count in [100_000_u32, 1_000_000] {
-        group.throughput(Throughput::Elements(u64::from(count)));
-        // Half-hour steps keep even the longest series within both models' validity ranges.
-        let times: Vec<_> = (0..count)
-            .map(|i| start + SignedDuration::from_mins(i64::from(i) * 30))
-            .collect();
-        for (name, positions) in MODELS {
-            group.bench_with_input(BenchmarkId::new(name, count), &times, |b, times| {
-                b.iter(|| {
-                    for time in times {
-                        black_box(
-                            positions
-                                .at(black_box(*time), black_box(LOCATION), 0.0, 69.0, REFRACTION)
-                                .unwrap(),
-                        );
-                    }
-                })
-            });
-        }
+    let count = 100_000_u32;
+    let times: Vec<_> = (0..count)
+        .map(|i| start + SignedDuration::from_mins(i64::from(i) * 30))
+        .collect();
+    group.throughput(Throughput::Elements(u64::from(count)));
+    for (name, positions) in MODELS {
+        group.bench_with_input(BenchmarkId::new(name, count), &times, |b, times| {
+            b.iter(|| {
+                for time in times {
+                    black_box(
+                        positions
+                            .at(black_box(*time), black_box(LOCATION), 0.0, 69.0, REFRACTION)
+                            .unwrap(),
+                    );
+                }
+            })
+        });
     }
     group.finish();
 }
@@ -68,51 +66,44 @@ fn benchmark_coordinate_sweep_fixed_time(c: &mut Criterion) {
     let mut group = c.benchmark_group("coordinate_sweep_fixed_time");
     group.sample_size(10);
     let time = "2023-06-21T12:00:00Z".parse::<Timestamp>().unwrap();
-    for grid_size in [200_u32, 1000] {
-        let locations: Vec<_> = (0..grid_size)
-            .flat_map(|i| {
-                (0..grid_size).map(move |j| Location {
-                    latitude: -44.9 + f64::from(i) * 89.8 / f64::from(grid_size),
-                    longitude: -179.9 + f64::from(j) * 359.8 / f64::from(grid_size),
-                })
+    let grid_size = 200_u32;
+    let locations: Vec<_> = (0..grid_size)
+        .flat_map(|i| {
+            (0..grid_size).map(move |j| Location {
+                latitude: -44.9 + f64::from(i) * 89.8 / f64::from(grid_size),
+                longitude: -179.9 + f64::from(j) * 359.8 / f64::from(grid_size),
             })
-            .collect();
-        group.throughput(Throughput::Elements(locations.len() as u64));
-        for (name, positions) in MODELS {
-            let prepared = positions.for_time(time, 69.0).unwrap();
-            group.bench_with_input(
-                BenchmarkId::new(name, grid_size),
-                &locations,
-                |b, locations| {
-                    b.iter(|| {
-                        for location in locations {
-                            black_box(
-                                positions
-                                    .at(
-                                        black_box(time),
-                                        black_box(*location),
-                                        0.0,
-                                        69.0,
-                                        REFRACTION,
-                                    )
-                                    .unwrap(),
-                            );
-                        }
-                    })
-                },
-            );
-            group.bench_with_input(
-                BenchmarkId::new(format!("{name}_prepared"), grid_size),
-                &locations,
-                |b, locations| {
-                    b.iter(|| {
-                        for location in locations {
-                            black_box(prepared.at(black_box(*location), 0.0, REFRACTION).unwrap());
-                        }
-                    })
-                },
-            );
-        }
+        })
+        .collect();
+    group.throughput(Throughput::Elements(locations.len() as u64));
+    for (name, positions) in MODELS {
+        let prepared = positions.for_time(time, 69.0).unwrap();
+        group.bench_with_input(
+            BenchmarkId::new(name, grid_size),
+            &locations,
+            |b, locations| {
+                b.iter(|| {
+                    for location in locations {
+                        black_box(
+                            positions
+                                .at(black_box(time), black_box(*location), 0.0, 69.0, REFRACTION)
+                                .unwrap(),
+                        );
+                    }
+                })
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new(format!("{name}_prepared"), grid_size),
+            &locations,
+            |b, locations| {
+                b.iter(|| {
+                    for location in locations {
+                        black_box(prepared.at(black_box(*location), 0.0, REFRACTION).unwrap());
+                    }
+                })
+            },
+        );
     }
     group.finish();
 }
@@ -124,43 +115,24 @@ fn benchmark_solar_events_multiple(c: &mut Criterion) {
     group.measurement_time(std::time::Duration::from_secs(4));
 
     let date = date(2023, 6, 21);
-    let lat = 37.7749;
-    let lon = -122.4194;
-
-    let horizon_sets: &[(&str, &[solar_positioning::Horizon])] = &[
-        ("1", &[solar_positioning::Horizon::SunriseSunset]),
-        (
-            "3",
-            &[
-                solar_positioning::Horizon::SunriseSunset,
-                solar_positioning::Horizon::CivilTwilight,
-                solar_positioning::Horizon::NauticalTwilight,
-            ],
-        ),
-        (
-            "5",
-            &[
-                solar_positioning::Horizon::SunriseSunset,
-                solar_positioning::Horizon::CivilTwilight,
-                solar_positioning::Horizon::NauticalTwilight,
-                solar_positioning::Horizon::AstronomicalTwilight,
-                solar_positioning::Horizon::Custom(-4.0),
-            ],
-        ),
+    let horizons = [
+        Horizon::SunriseSunset,
+        Horizon::CivilTwilight,
+        Horizon::NauticalTwilight,
+        Horizon::AstronomicalTwilight,
+        Horizon::Custom(-4.0),
     ];
 
-    for &(name, horizons) in horizon_sets {
+    for count in [1, 3, 5] {
+        let horizons = &horizons[..count];
         group.throughput(Throughput::Elements(horizons.len() as u64));
-        group.bench_with_input(BenchmarkId::new("spa", name), horizons, |b, horizons| {
+        group.bench_with_input(BenchmarkId::new("spa", count), horizons, |b, horizons| {
             b.iter(|| {
-                solar_positioning::SolarEvents::new()
+                SolarEvents::new()
                     .for_date_multiple(
                         black_box(date),
                         &TimeZone::UTC,
-                        Location {
-                            latitude: black_box(lat),
-                            longitude: black_box(lon),
-                        },
+                        black_box(LOCATION),
                         black_box(69.0),
                         horizons.iter().copied(),
                     )
@@ -178,36 +150,6 @@ fn benchmark_preparation(c: &mut Criterion) {
     for (name, positions) in MODELS {
         group.bench_function(name, |b| {
             b.iter(|| positions.for_time_from_julian(black_box(time)).unwrap())
-        });
-    }
-    group.finish();
-}
-
-fn benchmark_mixed_coordinates_and_times(c: &mut Criterion) {
-    let mut group = c.benchmark_group("mixed_coordinates_and_times");
-    group.sample_size(10);
-    let start = "2023-06-21T00:00:00Z".parse::<Timestamp>().unwrap();
-    // 500 locations × 2000 timestamps, preparing once per timestamp.
-    let locations: Vec<_> = (0..500)
-        .map(|i| Location {
-            latitude: -44.9 + f64::from(i) * 89.8 / 500.0,
-            longitude: -179.9 + f64::from(i) * 359.8 / 500.0,
-        })
-        .collect();
-    let times: Vec<_> = (0..2000)
-        .map(|i| start + SignedDuration::from_hours(i))
-        .collect();
-    group.throughput(Throughput::Elements((locations.len() * times.len()) as u64));
-    for (name, positions) in MODELS {
-        group.bench_function(name, |b| {
-            b.iter(|| {
-                for time in &times {
-                    let prepared = positions.for_time(black_box(*time), 69.0).unwrap();
-                    for location in &locations {
-                        black_box(prepared.at(black_box(*location), 0.0, REFRACTION).unwrap());
-                    }
-                }
-            })
         });
     }
     group.finish();
@@ -269,7 +211,6 @@ criterion_group!(
     benchmark_coordinate_sweep_fixed_time,
     benchmark_solar_events_multiple,
     benchmark_elevation_crossings,
-    benchmark_preparation,
-    benchmark_mixed_coordinates_and_times
+    benchmark_preparation
 );
 criterion_main!(benches);

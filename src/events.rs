@@ -18,7 +18,7 @@
 //! is constant during a search. Both UT and TT must remain in the provider's range.
 
 use crate::error::{check_coordinates, check_elevation_angle};
-use crate::math::{abs, copysign, cos, sin};
+use crate::math::{cos, sin};
 use crate::time::{JulianDate, TimeRange};
 use crate::{Error, Horizon, Location, Result, grena3, spa};
 use core::ops::RangeInclusive;
@@ -216,7 +216,7 @@ where
         let horizon = sin(horizon.elevation_angle().to_radians());
         // Daily rotation contributes about (2*pi/24)^2*cos(latitude) = 0.069*cos(latitude).
         // Round up to 0.1, with a floor for slower solar motion and parallax at the poles.
-        let cos_latitude = abs(cos(location.latitude.to_radians()));
+        let cos_latitude = cos(location.latitude.to_radians()).abs();
         let curvature = 0.1 * cos_latitude + 0.0001;
         // The hour-angle term in sine of elevation is multiplied by cos(latitude).
         let roundoff = POSITION_ROUNDOFF + HOUR_ANGLE_ROUNDOFF * cos_latitude;
@@ -356,7 +356,7 @@ where
     ) -> Result<Events<T>> {
         check_elevation_angle(horizon.elevation_angle())?;
         let difference = initial - sin(horizon.elevation_angle().to_radians());
-        let state_at_start = if abs(difference) <= HORIZON_STATE_TOLERANCE {
+        let state_at_start = if difference.abs() <= HORIZON_STATE_TOLERANCE {
             HorizonState::OnHorizon
         } else if difference > 0.0 {
             HorizonState::Above
@@ -522,7 +522,7 @@ impl<J: Fn(f64) -> f64, F: Fn(f64) -> Result<f64>> CrossingSearch<J, F> {
         let change = b - a;
         if change <= -slope_margin
             || ((a > 0.0) == (b > 0.0)
-                && abs(a).min(abs(b)) > curvature_width_squared / 8.0 + self.roundoff)
+                && a.abs().min(b.abs()) > curvature_width_squared / 8.0 + self.roundoff)
         {
             return Ok(None);
         }
@@ -569,10 +569,9 @@ impl<J: Fn(f64) -> f64, F: Fn(f64) -> Result<f64>> CrossingSearch<J, F> {
             };
             let towards_middle = middle - interpolated;
             let truncated = interpolated
-                + copysign(
-                    (scale * width * width).min(abs(towards_middle)),
-                    towards_middle,
-                );
+                + (scale * width * width)
+                    .min(towards_middle.abs())
+                    .copysign(towards_middle);
             let radius = (max_width - width / 2.0).max(0.0);
             let trial = middle + (truncated - middle).clamp(-radius, radius);
             let value = self.value(trial)?;

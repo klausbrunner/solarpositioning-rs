@@ -13,12 +13,10 @@
 
 use crate::error::check_coordinates;
 use crate::events::EventPosition;
-use crate::math::{
-    PI, asin, atan2, cos, degrees_to_radians, radians_to_degrees, rem_euclid, sin, sin_cos, sqrt,
-    tan,
-};
+use crate::math::{asin, atan2, cos, rem_euclid, sin, sin_cos, sqrt, tan};
 use crate::time::JulianDate;
 use crate::{Location, RefractionCorrection, Result, SolarPosition};
+use core::f64::consts::PI;
 
 pub const REFRACTION_CUTOFF: f64 = 0.0;
 
@@ -54,8 +52,8 @@ pub fn solar_position(
 
     let z = PI / 2.0 - e_p - delta_re;
 
-    let azimuth = radians_to_degrees(position.azimuth(parts) + PI);
-    let zenith = radians_to_degrees(z);
+    let azimuth = (position.azimuth(parts) + PI).to_degrees();
+    let zenith = z.to_degrees();
 
     SolarPosition::new(azimuth, zenith)
 }
@@ -138,12 +136,12 @@ pub fn time_dependent(time: JulianDate) -> TimeDependent {
 fn position(parts: &TimeDependent, latitude: f64, longitude: f64) -> Position {
     // Calculate hour angle (H)
     let h = rem_euclid(
-        parts.sidereal_time + degrees_to_radians(longitude) - parts.alpha + PI,
+        parts.sidereal_time + longitude.to_radians() - parts.alpha + PI,
         2.0 * PI,
     ) - PI;
 
     // Calculate topocentric coordinates
-    let sin_phi = sin(degrees_to_radians(latitude));
+    let sin_phi = sin(latitude.to_radians());
     let cos_phi = sqrt(1.0 - sin_phi * sin_phi);
     let s_delta = parts.sin_delta;
     let c_delta = parts.cos_delta;

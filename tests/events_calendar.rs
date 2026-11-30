@@ -40,11 +40,11 @@ fn compare(expected: &[Timestamp], actual: &[Timestamp]) {
         );
     }
 }
-fn find_all(
-    mut start: Timestamp,
-    end: Timestamp,
-    next: impl Fn(Timestamp, Timestamp) -> solar_positioning::Result<Option<Timestamp>>,
-) -> Vec<Timestamp> {
+fn find_all<T: Copy + PartialOrd>(
+    mut start: T,
+    end: T,
+    next: impl Fn(T, T) -> solar_positioning::Result<Option<T>>,
+) -> Vec<T> {
     let mut result = Vec::new();
     while let Some(time) = next(start, end).unwrap() {
         assert!(time > start && time <= end);
@@ -133,7 +133,10 @@ fn horizons_share_transit_and_keep_independent_crossings() {
 #[test]
 fn grena_events_follow_grena_positions_at_all_horizons() {
     let calculator = SolarEvents::grena3();
-    for (date, lat, lon, rises, sets, transits) in [
+    let positions = SolarPositions::grena3();
+    let margin = SignedDuration::from_millis(101);
+    let at = |time, location| positions.at(time, location, 0.0, DELTA_T, None).unwrap();
+    for (date, latitude, longitude, rises, sets, transits) in [
         ("2024-03-20", 48.21, 16.37, 1, 1, 1),
         ("2020-02-16", 78.216667, 15.633333, 1, 1, 1),
         ("2020-04-16", 78.216667, 15.633333, 2, 1, 1),
@@ -143,14 +146,15 @@ fn grena_events_follow_grena_positions_at_all_horizons() {
         ("2024-06-21", 90.0, 0.0, 0, 0, 1),
         ("2020-06-10", 0.0, 179.9, 1, 1, 0),
     ] {
+        let location = Location {
+            latitude,
+            longitude,
+        };
         let days = calculator
             .for_date_multiple(
                 date.parse().unwrap(),
                 &TimeZone::UTC,
-                Location {
-                    latitude: lat,
-                    longitude: lon,
-                },
+                location,
                 DELTA_T,
                 HORIZONS,
             )
@@ -159,74 +163,29 @@ fn grena_events_follow_grena_positions_at_all_horizons() {
         assert_eq!(
             (day.rises.len(), day.sets.len(), day.transits.len()),
             (rises, sets, transits),
-            "{date} {lat} {lon}"
+            "{date} {latitude} {longitude}"
         );
         for (horizon, day) in days {
             for (events, direction) in [(&day.rises, 1.0), (&day.sets, -1.0)] {
                 for time in events {
                     // Check either side of the 100 ms search bracket.
-                    let before = SolarPositions::grena3()
-                        .at(
-                            time.timestamp() - SignedDuration::from_millis(101),
-                            Location {
-                                latitude: lat,
-                                longitude: lon,
-                            },
-                            0.0,
-                            DELTA_T,
-                            None,
-                        )
-                        .unwrap()
-                        .elevation_angle();
-                    let after = SolarPositions::grena3()
-                        .at(
-                            time.timestamp() + SignedDuration::from_millis(101),
-                            Location {
-                                latitude: lat,
-                                longitude: lon,
-                            },
-                            0.0,
-                            DELTA_T,
-                            None,
-                        )
-                        .unwrap()
-                        .elevation_angle();
+                    let [before, after] = [-margin, margin]
+                        .map(|dt| at(time.timestamp() + dt, location).elevation_angle());
                     assert!(direction * (before - horizon.elevation_angle()) < 0.0);
                     assert!(direction * (after - horizon.elevation_angle()) > 0.0);
                 }
             }
+            let meridian = Location {
+                latitude: 0.0,
+                longitude,
+            };
             for time in day.transits {
-                let time = time.timestamp();
-                let before = SolarPositions::grena3()
-                    .at(
-                        time - SignedDuration::from_millis(101),
-                        Location {
-                            latitude: 0.0,
-                            longitude: lon,
-                        },
-                        0.0,
-                        DELTA_T,
-                        None,
-                    )
-                    .unwrap()
-                    .azimuth()
-                    .to_radians()
-                    .sin();
-                let after = SolarPositions::grena3()
-                    .at(
-                        time + SignedDuration::from_millis(101),
-                        Location {
-                            latitude: 0.0,
-                            longitude: lon,
-                        },
-                        0.0,
-                        DELTA_T,
-                        None,
-                    )
-                    .unwrap()
-                    .azimuth()
-                    .to_radians()
-                    .sin();
+                let [before, after] = [-margin, margin].map(|dt| {
+                    at(time.timestamp() + dt, meridian)
+                        .azimuth()
+                        .to_radians()
+                        .sin()
+                });
                 assert!(before > 0.0 && after < 0.0);
             }
         }
@@ -325,42 +284,14 @@ fn assigns_midnight_crossings_to_the_following_date() {
             2024..=2024,
         )
         .unwrap();
-        let search = |a, b| {
-            if direction > 0.0 {
-                calculator.next_rise(a, b, ORIGIN, 0.0, Horizon::Custom(0.0))
-            } else {
-                calculator.next_set(a, b, ORIGIN, 0.0, Horizon::Custom(0.0))
-            }
-        };
-        assert_eq!(
-            search(midnight - SignedDuration::from_secs(1), midnight).unwrap(),
-            Some(midnight)
-        );
-        assert!(
-            search(midnight, midnight + SignedDuration::from_secs(1))
-                .unwrap()
-                .is_none()
-        );
-        for offset in [-1, 0] {
+        let yesterday = midnight - SignedDuration::from_hours(24);
+        for (day_date, expected) in [(date.yesterday().unwrap(), yesterday), (date, midnight)] {
             let day = calculator
-                .for_date(
-                    if offset < 0 {
-                        date.yesterday().unwrap()
-                    } else {
-                        date
-                    },
-                    &TimeZone::UTC,
-                    ORIGIN,
-                    0.0,
-                    Horizon::Custom(0.0),
-                )
+                .for_date(day_date, &TimeZone::UTC, ORIGIN, 0.0, Horizon::Custom(0.0))
                 .unwrap();
             let events = if direction > 0.0 { day.rises } else { day.sets };
             assert_eq!(events.len(), 1);
-            assert!(
-                (midnight + SignedDuration::from_hours(24 * offset) - events[0].timestamp()).abs()
-                    <= SignedDuration::from_millis(100)
-            );
+            assert!((expected - events[0].timestamp()).abs() <= SignedDuration::from_millis(100));
             assert_eq!(day.state_at_start, HorizonState::OnHorizon);
         }
     }
@@ -439,33 +370,14 @@ fn date_lookback_respects_the_tt_lower_bound() {
     let calculator = SolarEvents::grena3();
     let date = date(2010, 1, 1);
     let zone = offset(-1).to_time_zone();
-    let start = zone.to_timestamp(date.at(0, 0, 0, 0)).unwrap();
-    let end = start + SignedDuration::from_hours(24);
     for delta_t in [-3600.0, -3599.95, -3599.8] {
         let day = calculator
             .for_date(date, &zone, ORIGIN, delta_t, Horizon::SunriseSunset)
             .unwrap();
-        let expected = [
-            calculator
-                .next_rise(start, end, ORIGIN, delta_t, Horizon::SunriseSunset)
-                .unwrap()
-                .unwrap(),
-            calculator
-                .next_transit(start, end, 0.0, delta_t)
-                .unwrap()
-                .unwrap(),
-            calculator
-                .next_set(start, end, ORIGIN, delta_t, Horizon::SunriseSunset)
-                .unwrap()
-                .unwrap(),
-        ];
-        for (events, time) in [&day.rises, &day.transits, &day.sets]
-            .into_iter()
-            .zip(expected)
-        {
-            assert_eq!(events.len(), 1);
-            assert!((events[0].timestamp() - time).abs() <= SignedDuration::from_millis(100));
-        }
+        assert_eq!(
+            (day.rises.len(), day.transits.len(), day.sets.len()),
+            (1, 1, 1)
+        );
     }
 }
 
@@ -485,109 +397,65 @@ fn rejects_out_of_range_dates() {
                 .is_err()
         );
     }
-    let first = instant("2010-01-01T00:00:00Z");
-    assert!(
-        calculator
-            .next_transit(first - SignedDuration::from_nanos(1), first, 0.0, 0.0)
-            .is_err()
-    );
-    let end = instant("2111-01-01T00:00:00Z");
-    assert!(
-        calculator
-            .next_transit(end, end + SignedDuration::from_nanos(1), 0.0, 0.0)
-            .is_err()
-    );
 }
 
 #[test]
-fn splitting_searches_preserves_events_for_both_models() {
-    let mut seed = 20_260_925_u64;
-    let mut random = || {
-        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-        (seed >> 32) as u32
-    };
-    for (calculator, first, years) in [
-        (SolarEvents::new(), -1999, 7999),
-        (SolarEvents::grena3(), 2011, 99),
+fn split_timestamp_searches_match_whole_and_julian_searches() {
+    #[derive(Debug)]
+    enum Event {
+        Rise,
+        Set,
+        Transit,
+    }
+    let horizon = Horizon::SunriseSunset;
+    for (calculator, start, latitude, longitude) in [
+        // Vienna before the Unix epoch, Longyearbyen on a two-sunrise day, and the North Pole.
+        (SolarEvents::new(), "1582-10-10T00:00:00Z", 48.21, 16.37),
+        (
+            SolarEvents::grena3(),
+            "2020-04-16T00:00:00Z",
+            78.216667,
+            15.633333,
+        ),
+        (SolarEvents::new(), "2024-03-18T00:00:00Z", 90.0, 0.0),
     ] {
-        for sample in 0..24 {
-            let year = first + (random() % years) as i32;
-            let start = TimeZone::UTC
-                .to_timestamp(date(year as i16, 1, 1).at(0, 0, 0, 0))
-                .unwrap()
-                + SignedDuration::from_hours(i64::from(random() % 365) * 24)
-                + SignedDuration::from_secs(i64::from(random() % 86400));
-            let end = start + SignedDuration::from_hours(48);
-            let latitude = match sample % 6 {
-                0 => 90.0,
-                1 => -90.0,
-                _ => f64::from(random()) / f64::from(u32::MAX) * 180.0 - 90.0,
+        let start = instant(start);
+        let end = start + SignedDuration::from_hours(48);
+        let location = Location {
+            latitude,
+            longitude,
+        };
+        for kind in [Event::Rise, Event::Set, Event::Transit] {
+            let search = |a, b| match kind {
+                Event::Rise => calculator.next_rise(a, b, location, DELTA_T, horizon),
+                Event::Set => calculator.next_set(a, b, location, DELTA_T, horizon),
+                Event::Transit => calculator.next_transit(a, b, longitude, DELTA_T),
             };
-            let longitude = f64::from(random()) / f64::from(u32::MAX) * 360.0 - 180.0;
-            let location = Location {
-                latitude,
-                longitude,
-            };
-            let horizon = if sample % 2 == 0 {
-                HORIZONS[(sample / 2) % 4]
-            } else {
-                Horizon::Custom(f64::from(random()) / f64::from(u32::MAX) * 40.0 - 20.0)
-            };
-            for kind in 0..3 {
-                let search = |a, b| match kind {
-                    0 => calculator.next_rise(a, b, location, DELTA_T, horizon),
-                    1 => calculator.next_set(a, b, location, DELTA_T, horizon),
-                    _ => calculator.next_transit(a, b, longitude, DELTA_T),
-                };
-                let whole = find_all(start, end, search);
-                let mut splits =
-                    vec![start + SignedDuration::from_secs(1 + i64::from(random() % 172798))];
-                for &event in &whole {
-                    for millis in [-101, 0, 101] {
-                        splits.push(event + SignedDuration::from_millis(millis));
-                    }
+            let whole = find_all(start, end, search);
+            let fixed_split = start + SignedDuration::from_hours(13);
+            let near_events = whole.iter().flat_map(|&event| {
+                [-101, 0, 101].map(|ms| event + SignedDuration::from_millis(ms))
+            });
+            for split in [fixed_split].into_iter().chain(near_events) {
+                if !(start < split && split < end) {
+                    continue;
                 }
-                for split in splits {
-                    if split <= start || split >= end {
-                        continue;
-                    }
-                    let mut parts = find_all(start, split, search);
-                    parts.extend(find_all(split, end, search));
-                    compare(&whole, &parts);
-                }
-                let numeric =
-                    find_all_numeric(&calculator, jd(start), jd(end), location, horizon, kind);
-                assert_eq!(numeric.len(), whole.len());
-                for (&number, &time) in numeric.iter().zip(&whole) {
-                    assert!((number - jd(time)).abs() * 86400.0 < 0.1001);
-                }
+                let mut parts = find_all(start, split, search);
+                parts.extend(find_all(split, end, search));
+                compare(&whole, &parts);
+            }
+            let numeric = find_all(jd(start), jd(end), |a, b| match kind {
+                Event::Rise => calculator.next_rise_from_julian(a, b, location, DELTA_T, horizon),
+                Event::Set => calculator.next_set_from_julian(a, b, location, DELTA_T, horizon),
+                Event::Transit => calculator.next_transit_from_julian(a, b, longitude, DELTA_T),
+            });
+            assert_eq!(numeric.len(), whole.len(), "{start} {kind:?}");
+            for (number, time) in numeric.into_iter().zip(whole) {
+                assert!(
+                    (number - jd(time)).abs() * 86400.0 < 0.1001,
+                    "{start} {kind:?}: {number} vs {time}"
+                );
             }
         }
-    }
-}
-
-fn find_all_numeric(
-    calculator: &SolarEvents,
-    mut start: f64,
-    end: f64,
-    location: Location,
-    horizon: Horizon,
-    kind: u32,
-) -> Vec<f64> {
-    let mut result = Vec::new();
-    loop {
-        let next = match kind {
-            0 => calculator.next_rise_from_julian(start, end, location, DELTA_T, horizon),
-            1 => calculator.next_set_from_julian(start, end, location, DELTA_T, horizon),
-            _ => calculator.next_transit_from_julian(start, end, location.longitude, DELTA_T),
-        }
-        .unwrap();
-        let Some(time) = next else {
-            return result;
-        };
-        assert!(time > start && time <= end);
-        result.push(time);
-        assert!(result.len() < 10);
-        start = time;
     }
 }

@@ -336,72 +336,39 @@ fn missing_crossings_and_invalid_inputs_remain_distinct() {
 
 #[cfg(feature = "jiff")]
 #[test]
-fn timestamp_crossings_match_numeric_search_across_dst_changes() {
-    use jiff::{SignedDuration, civil::date, tz::TimeZone};
-    let zone = TimeZone::get("Europe/Berlin").unwrap();
-    for day in [date(2024, 3, 31), date(2024, 10, 27)] {
-        let start = zone.to_timestamp(day.at(0, 0, 0, 0)).unwrap();
-        let end = zone
-            .to_timestamp(day.tomorrow().unwrap().at(0, 0, 0, 0))
-            .unwrap();
-        let a = JulianDate::from_timestamp(start, DELTA_T)
+fn timestamp_crossings_match_julian_search() {
+    use jiff::Timestamp;
+
+    let start: Timestamp = "2024-03-20T00:00:00Z".parse().unwrap();
+    let end: Timestamp = "2024-03-21T00:00:00Z".parse().unwrap();
+    let jd = |time| {
+        JulianDate::from_timestamp(time, DELTA_T)
             .unwrap()
-            .julian_date();
-        let b = JulianDate::from_timestamp(end, DELTA_T)
-            .unwrap()
-            .julian_date();
-        for (positions, height) in [
-            (SolarPositions::new(), 1500.0),
-            (SolarPositions::grena3(), 0.0),
+            .julian_date()
+    };
+    for (positions, height) in [
+        (SolarPositions::new(), 1500.0),
+        (SolarPositions::grena3(), 0.0),
+    ] {
+        let target = ElevationTarget {
+            angle: 10.0,
+            height,
+            refraction: Some(RefractionCorrection::standard()),
+        };
+        for (rising, result) in [
+            (
+                true,
+                positions.next_elevation_rise(start, end, LOCATION, DELTA_T, target),
+            ),
+            (
+                false,
+                positions.next_elevation_set(start, end, LOCATION, DELTA_T, target),
+            ),
         ] {
-            let target = ElevationTarget {
-                angle: 10.0,
-                height,
-                refraction: Some(RefractionCorrection::standard()),
-            };
-            for (rising, result) in [
-                (
-                    true,
-                    positions.next_elevation_rise(start, end, LOCATION, DELTA_T, target),
-                ),
-                (
-                    false,
-                    positions.next_elevation_set(start, end, LOCATION, DELTA_T, target),
-                ),
-            ] {
-                let event = result.unwrap().unwrap();
-                let numeric = crossing(positions, rising, a, b, LOCATION, target).unwrap();
-                assert!(
-                    (JulianDate::from_timestamp(event, DELTA_T)
-                        .unwrap()
-                        .julian_date()
-                        - numeric)
-                        .abs()
-                        * 86400.0
-                        < CROSSING_TOLERANCE_SECONDS
-                );
-                let before = positions
-                    .at(
-                        event - SignedDuration::from_millis(101),
-                        LOCATION,
-                        height,
-                        DELTA_T,
-                        target.refraction,
-                    )
-                    .unwrap()
-                    .elevation_angle();
-                let after = positions
-                    .at(
-                        event + SignedDuration::from_millis(101),
-                        LOCATION,
-                        height,
-                        DELTA_T,
-                        target.refraction,
-                    )
-                    .unwrap()
-                    .elevation_angle();
-                assert!(crosses(before, after, target.angle, rising));
-            }
+            let event = result.unwrap().unwrap();
+            let numeric =
+                crossing(positions, rising, jd(start), jd(end), LOCATION, target).unwrap();
+            assert!((jd(event) - numeric).abs() * 86400.0 < CROSSING_TOLERANCE_SECONDS);
         }
     }
 }

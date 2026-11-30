@@ -12,8 +12,8 @@
 
 use crate::error::check_coordinates;
 use crate::math::{
-    acos, asin, atan, atan2, cos, degrees_to_radians, mul_add, normalize_degrees_0_to_360,
-    polynomial, radians_to_degrees, sin, sin_cos, tan,
+    acos, asin, atan, atan2, cos, mul_add, normalize_degrees_0_to_360, polynomial, sin, sin_cos,
+    tan,
 };
 use crate::time::JulianDate;
 use crate::{Location, RefractionCorrection, Result, SolarPosition, events::EventPosition};
@@ -69,23 +69,7 @@ fn calculate_lbr_polynomial(jme: f64, term_coeffs: &[&[&[f64; 3]]]) -> f64 {
 
 /// Calculate normalized degrees from LBR polynomial
 fn lbr_to_normalized_degrees(jme: f64, term_coeffs: &[&[&[f64; 3]]]) -> f64 {
-    normalize_degrees_0_to_360(radians_to_degrees(calculate_lbr_polynomial(
-        jme,
-        term_coeffs,
-    )))
-}
-
-/// Calculate nutation terms (X values).
-fn calculate_nutation_terms(jce: f64) -> [f64; 5] {
-    // Use fixed-size array to avoid heap allocation
-    // NUTATION_COEFFS always has exactly 5 elements
-    [
-        polynomial(NUTATION_COEFFS[0], jce),
-        polynomial(NUTATION_COEFFS[1], jce),
-        polynomial(NUTATION_COEFFS[2], jce),
-        polynomial(NUTATION_COEFFS[3], jce),
-        polynomial(NUTATION_COEFFS[4], jce),
-    ]
+    normalize_degrees_0_to_360(calculate_lbr_polynomial(jme, term_coeffs).to_degrees())
 }
 
 /// Calculate nutation in longitude and obliquity.
@@ -98,7 +82,7 @@ fn calculate_delta_psi_epsilon(jce: f64, x: &[f64; 5]) -> DeltaPsiEpsilon {
         for (j, &x_val) in x.iter().enumerate() {
             xj_yterm_sum = mul_add(x_val, f64::from(TERMS_Y[i][j]), xj_yterm_sum);
         }
-        let xj_yterm_sum = degrees_to_radians(xj_yterm_sum);
+        let xj_yterm_sum = xj_yterm_sum.to_radians();
 
         // Use Math.fma equivalent: a * b + c
         let (sin_sum, cos_sum) = sin_cos(xj_yterm_sum);
@@ -138,11 +122,7 @@ fn calculate_apparent_sidereal_time_at_greenwich(
         ),
     ));
 
-    mul_add(
-        delta_psi,
-        cos(degrees_to_radians(epsilon_degrees)),
-        nu0_degrees,
-    )
+    mul_add(delta_psi, cos(epsilon_degrees.to_radians()), nu0_degrees)
 }
 
 /// Calculate geocentric sun right ascension and declination.
@@ -169,8 +149,8 @@ fn calculate_geocentric_sun_coordinates(
         cos_beta * sin_epsilon * sin_lambda,
     ));
     (
-        normalize_degrees_0_to_360(radians_to_degrees(alpha)),
-        radians_to_degrees(delta),
+        normalize_degrees_0_to_360(alpha.to_degrees()),
+        delta.to_degrees(),
     )
 }
 
@@ -194,7 +174,7 @@ pub fn time_dependent(jd: JulianDate) -> TimeDependent {
     let beta_degrees = -b_degrees;
 
     // 3.3. Calculate the nutation in longitude and obliquity
-    let x_terms = calculate_nutation_terms(jce);
+    let x_terms = core::array::from_fn(|i| polynomial(NUTATION_COEFFS[i], jce));
     let delta_psi_epsilon = calculate_delta_psi_epsilon(jce, &x_terms);
 
     // 3.4. Calculate the true obliquity of the ecliptic, epsilon (in degrees)
@@ -215,9 +195,9 @@ pub fn time_dependent(jd: JulianDate) -> TimeDependent {
     );
 
     // 3.8.1. Calculate the geocentric sun right ascension, alpha (in degrees)
-    let beta = degrees_to_radians(beta_degrees);
-    let epsilon = degrees_to_radians(epsilon_degrees);
-    let lambda = degrees_to_radians(lambda_degrees);
+    let beta = beta_degrees.to_radians();
+    let epsilon = epsilon_degrees.to_radians();
+    let lambda = lambda_degrees.to_radians();
     let (alpha_degrees, delta_degrees) =
         calculate_geocentric_sun_coordinates(beta, epsilon, lambda);
 
@@ -264,13 +244,13 @@ struct Topocentric {
 fn topocentric(parts: &TimeDependent, latitude: f64, longitude: f64, height: f64) -> Topocentric {
     // 3.9. Geocentric local hour angle H, in degrees.
     let h_degrees = normalize_degrees_0_to_360(parts.nu_degrees + longitude - parts.alpha_degrees);
-    let h = degrees_to_radians(h_degrees);
+    let h = h_degrees.to_radians();
 
     // 3.10-3.11. Calculate the topocentric sun coordinates
     let xi_degrees = 8.794 / (3600.0 * parts.r);
-    let xi = degrees_to_radians(xi_degrees);
-    let phi = degrees_to_radians(latitude);
-    let delta = degrees_to_radians(parts.delta_degrees);
+    let xi = xi_degrees.to_radians();
+    let phi = latitude.to_radians();
+    let delta = parts.delta_degrees.to_radians();
     let sin_xi = sin(xi);
     let (sin_phi, cos_phi) = sin_cos(phi);
     let (sin_delta, cos_delta) = sin_cos(delta);
@@ -286,17 +266,18 @@ fn topocentric(parts: &TimeDependent, latitude: f64, longitude: f64, height: f64
     let x = mul_add(height / EARTH_RADIUS_METERS, cos_phi, cos_u);
 
     let denominator = mul_add(x * sin_xi, -cos_h, cos_delta);
-    let delta_alpha_prime_degrees = radians_to_degrees(atan2(-x * sin_xi * sin_h, denominator));
+    let delta_alpha_prime_degrees = atan2(-x * sin_xi * sin_h, denominator).to_degrees();
 
-    let delta_prime_degrees = radians_to_degrees(atan2(
-        mul_add(y, -sin_xi, sin_delta) * cos(degrees_to_radians(delta_alpha_prime_degrees)),
+    let delta_prime_degrees = atan2(
+        mul_add(y, -sin_xi, sin_delta) * cos(delta_alpha_prime_degrees.to_radians()),
         denominator,
-    ));
+    )
+    .to_degrees();
 
     // 3.12. Calculate the topocentric local hour angle, H' (in degrees)
     let h_prime_degrees = h_degrees - delta_alpha_prime_degrees;
-    let delta_prime = degrees_to_radians(delta_prime_degrees);
-    let h_prime = degrees_to_radians(h_prime_degrees);
+    let delta_prime = delta_prime_degrees.to_radians();
+    let h_prime = h_prime_degrees.to_radians();
     let (sin_delta_prime, cos_delta_prime) = sin_cos(delta_prime);
     let (sin_h_prime, cos_h_prime) = sin_cos(h_prime);
 
@@ -320,26 +301,27 @@ impl Topocentric {
             self.cos_phi * self.cos_delta_prime * self.cos_h_prime,
         );
         // Roundoff can put the cosine just outside [-1, 1] at zenith or nadir.
-        radians_to_degrees(acos(cos_zenith.clamp(-1.0, 1.0)))
+        acos(cos_zenith.clamp(-1.0, 1.0)).to_degrees()
     }
 
     // 3.14. Topocentric azimuth angle, measured clockwise from north.
     fn azimuth(&self) -> f64 {
         180.0
-            + radians_to_degrees(atan2(
+            + atan2(
                 self.sin_h_prime,
                 mul_add(
                     self.sin_delta_prime / self.cos_delta_prime,
                     -self.cos_phi,
                     self.cos_h_prime * self.sin_phi,
                 ),
-            ))
+            )
+            .to_degrees()
     }
 }
 
 #[inline]
 fn refraction_phase(elevation: f64) -> f64 {
-    degrees_to_radians(elevation + 10.3 / (elevation + 5.11))
+    (elevation + 10.3 / (elevation + 5.11)).to_radians()
 }
 
 // Degrees on the active branch; callers apply REFRACTION_CUTOFF.
@@ -352,7 +334,7 @@ pub fn refraction_correction(elevation: f64, correction: RefractionCorrection) -
 pub fn refraction_slope_bound(correction: RefractionCorrection) -> f64 {
     // The phase derivative is at most one, and sin(phase) is smallest at the cutoff.
     let (sine, cosine) = sin_cos(refraction_phase(REFRACTION_CUTOFF));
-    refraction_correction(REFRACTION_CUTOFF, correction) * degrees_to_radians(1.0) / (sine * cosine)
+    refraction_correction(REFRACTION_CUTOFF, correction) * 1.0_f64.to_radians() / (sine * cosine)
 }
 
 pub fn event_position(time: JulianDate, location: Location) -> Result<EventPosition> {

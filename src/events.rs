@@ -24,7 +24,10 @@ use crate::{Error, Horizon, Location, Result, grena3, spa};
 use core::ops::RangeInclusive;
 
 #[cfg(feature = "alloc")]
-use {alloc::vec::Vec, core::ops::Range};
+use {
+    alloc::{collections::BTreeMap, vec::Vec},
+    core::{cell::RefCell, ops::Range},
+};
 #[cfg(feature = "jiff")]
 mod jiff;
 
@@ -187,8 +190,34 @@ where
         horizon: Horizon,
     ) -> Result<Events<f64>> {
         let interval = start..end;
-        let (initial, transits) = self.prepare_interval(&interval, location, delta_t)?;
-        self.horizon_events(&interval, location, delta_t, horizon, initial, transits)
+        let cached = self.cached_for_interval(location);
+        let (initial, transits) = cached.prepare_interval(&interval, location, delta_t)?;
+        cached.horizon_events(&interval, location, delta_t, horizon, initial, transits)
+    }
+
+    // One location and delta T per query. Hour angle is independent of latitude,
+    // so transit can reuse the same positions as the elevation searches.
+    #[cfg(feature = "alloc")]
+    fn cached_for_interval(
+        &self,
+        location: Location,
+    ) -> SolarEvents<impl Fn(JulianDate, Location) -> Result<EventPosition> + '_> {
+        const MAX_CACHED_POSITIONS: usize = 64;
+        let samples = RefCell::new(BTreeMap::new());
+        let provider = move |time: JulianDate, _: Location| {
+            let key = time.julian_date().to_bits();
+            if let Some(&position) = samples.borrow().get(&key) {
+                return Ok(position);
+            }
+            let position = (self.provider)(time, location)?;
+            // Keep the first samples, including the shared interval endpoints.
+            let mut samples = samples.borrow_mut();
+            if samples.len() < MAX_CACHED_POSITIONS {
+                samples.insert(key, position);
+            }
+            Ok(position)
+        };
+        SolarEvents::with_range(provider, self.range)
     }
 
     fn position(&self, jd: f64, location: Location, delta_t: f64) -> Result<EventPosition> {
@@ -526,8 +555,12 @@ impl<J: Fn(f64) -> f64, F: Fn(f64) -> Result<f64>> CrossingSearch<J, F> {
         {
             return Ok(None);
         }
-        if a < 0.0 && b >= 0.0 && change > slope_margin {
-            return self.refine(start, end, a, b).map(Some);
+        if change > slope_margin {
+            // A strictly increasing interval can cross zero only if its endpoints bracket it.
+            if a < 0.0 && b >= 0.0 {
+                return self.refine(start, end, a, b).map(Some);
+            }
+            return Ok(None);
         }
         let duration = end - start;
         if duration <= TIME_TOLERANCE {

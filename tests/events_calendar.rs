@@ -131,6 +131,37 @@ fn horizons_share_transit_and_keep_independent_crossings() {
 }
 
 #[test]
+fn shares_endpoint_positions_only_within_one_date_query() {
+    let day = date(2024, 3, 20);
+    let end = jd(instant("2024-03-21T00:00:00Z"));
+    let samples = std::cell::RefCell::new(Vec::new());
+    let calculator = SolarEvents::with_provider(
+        |time: JulianDate, location: Location| {
+            if time.julian_date() == end {
+                samples.borrow_mut().push(location.latitude);
+            }
+            Ok(EventPosition {
+                elevation: -30.0,
+                hour_angle: 360.0 * (time.julian_date() - end) + 180.0,
+            })
+        },
+        2024..=2024,
+    )
+    .unwrap();
+    let location = |latitude| Location {
+        latitude,
+        longitude: 0.0,
+    };
+    calculator
+        .for_date_multiple(day, &TimeZone::UTC, location(48.0), DELTA_T, HORIZONS)
+        .unwrap();
+    calculator
+        .for_date(day, &TimeZone::UTC, location(52.0), DELTA_T, HORIZONS[0])
+        .unwrap();
+    assert_eq!(samples.into_inner(), [48.0, 52.0]);
+}
+
+#[test]
 fn grena_events_follow_grena_positions_at_all_horizons() {
     let calculator = SolarEvents::grena3();
     let positions = SolarPositions::grena3();

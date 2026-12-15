@@ -170,6 +170,30 @@ fn standard_sunrise_resolves_near_polar_grazing() {
 }
 
 #[test]
+fn rising_away_from_an_excluded_start_needs_only_the_endpoints() {
+    let start = 2_460_390.0;
+    let end = start + 1.0 / 24.0;
+    let samples = std::cell::Cell::new(0);
+    let calculator = SolarEvents::with_provider(
+        |time: JulianDate, _: Location| {
+            samples.set(samples.get() + 1);
+            let angle = 360.0 * (time.julian_date() - start);
+            Ok(EventPosition {
+                elevation: angle,
+                hour_angle: angle,
+            })
+        },
+        2024..=2024,
+    )
+    .unwrap();
+    let rise = calculator
+        .next_rise_from_julian(start, end, ORIGIN, 0.0, Horizon::Custom(0.0))
+        .unwrap();
+    assert_eq!(rise, None);
+    assert_eq!(samples.get(), 2);
+}
+
+#[test]
 fn flat_search_reports_an_exhausted_evaluation_limit() {
     let calculator = SolarEvents::with_provider(
         |time: JulianDate, _: Location| {

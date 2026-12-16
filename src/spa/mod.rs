@@ -220,15 +220,7 @@ pub fn solar_position(
     check_coordinates(latitude, longitude)?;
 
     let topocentric = topocentric(time_dependent, latitude, longitude, elevation);
-    let zenith = topocentric.zenith_angle();
-    let elevation_angle = 90.0 - zenith;
-    let final_zenith = match refraction {
-        Some(correction) if elevation_angle > REFRACTION_CUTOFF => {
-            zenith - refraction_correction(elevation_angle, correction)
-        }
-        _ => zenith,
-    };
-    SolarPosition::new(topocentric.azimuth(), final_zenith)
+    topocentric.solar_position(topocentric.zenith_angle(), refraction)
 }
 
 struct Topocentric {
@@ -293,6 +285,21 @@ fn topocentric(parts: &TimeDependent, latitude: f64, longitude: f64, height: f64
 }
 
 impl Topocentric {
+    fn solar_position(
+        &self,
+        zenith: f64,
+        refraction: Option<RefractionCorrection>,
+    ) -> Result<SolarPosition> {
+        let elevation_angle = 90.0 - zenith;
+        let final_zenith = match refraction {
+            Some(correction) if elevation_angle > REFRACTION_CUTOFF => {
+                zenith - refraction_correction(elevation_angle, correction)
+            }
+            _ => zenith,
+        };
+        SolarPosition::new(self.azimuth(), final_zenith)
+    }
+
     // 3.13. Topocentric zenith angle.
     fn zenith_angle(&self) -> f64 {
         let cos_zenith = mul_add(
@@ -337,26 +344,35 @@ pub fn refraction_slope_bound(correction: RefractionCorrection) -> f64 {
     refraction_correction(REFRACTION_CUTOFF, correction) * 1.0_f64.to_radians() / (sine * cosine)
 }
 
+#[allow(clippy::unnecessary_wraps)] // Matches the fallible position-provider contract.
 pub fn event_position(time: JulianDate, location: Location) -> Result<EventPosition> {
-    event_position_at_height(time, location, 0.0)
+    Ok(event_sample(time, location, 0.0, None).0)
 }
 
-#[allow(clippy::unnecessary_wraps)] // Matches the fallible position-provider contract.
-pub fn event_position_at_height(
+pub fn event_sample(
     time: JulianDate,
     location: Location,
     height: f64,
-) -> Result<EventPosition> {
+    refraction: Option<RefractionCorrection>,
+) -> (EventPosition, Option<f64>) {
     let position = topocentric(
         &time_dependent(time),
         location.latitude,
         location.longitude,
         height,
     );
-    Ok(EventPosition {
-        elevation: 90.0 - position.zenith_angle(),
+    let zenith = position.zenith_angle();
+    let geometric = EventPosition {
+        elevation: 90.0 - zenith,
         hour_angle: position.geocentric_hour_angle,
-    })
+    };
+    let apparent = refraction.and_then(|correction| {
+        position
+            .solar_position(zenith, Some(correction))
+            .ok()
+            .map(|p| p.elevation_angle())
+    });
+    (geometric, apparent)
 }
 
 #[cfg(test)]

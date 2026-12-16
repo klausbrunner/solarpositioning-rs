@@ -2,9 +2,10 @@
 
 use super::{Model, SolarPositions};
 use crate::error::{check_coordinates, check_elevation_angle};
-use crate::events::{SearchTime, check_interval};
+use crate::events::{SearchTime, check_interval, find_elevation_crossing};
+use crate::math::sin;
 use crate::time::JulianDate;
-use crate::{ElevationTarget, Error, Horizon, Location, Result, SolarEvents, grena3, spa};
+use crate::{ElevationTarget, Error, Location, Result, grena3, spa};
 #[cfg(feature = "jiff")]
 use jiff::Timestamp;
 
@@ -105,36 +106,22 @@ impl SolarPositions {
         let Some(angle) = self.geometric_threshold(target)? else {
             return Ok(None);
         };
-        let endpoints = target
-            .refraction
-            .map(|_| [start.julian_day(), end.julian_day()]);
-        let events = SolarEvents::with_range(
-            |time: JulianDate, location| {
-                let mut position = match self.model {
-                    Model::Spa => spa::event_position_at_height(time, location, target.height),
-                    Model::Grena3 => grena3::event_position(time, location),
-                }?;
-                // Inversion can round an exact apparent match away from the threshold.
-                if endpoints.is_some_and(|days| days.contains(&time.julian_date()))
-                    && self
-                        .prepare(time)
-                        .at(location, target.height, target.refraction)
-                        .is_ok_and(|apparent| apparent.elevation_angle() == target.angle)
-                {
-                    position.elevation = angle;
-                }
-                Ok(position)
-            },
-            range,
-        );
-        events.crossing(
-            start,
-            end,
-            location,
-            delta_t,
-            Horizon::Custom(angle),
-            direction,
-        )
+        let sin_threshold = sin(angle.to_radians());
+        let endpoints = [start.julian_day(), end.julian_day()];
+        find_elevation_crossing(start, end, location.latitude, direction, |jd| {
+            let time = JulianDate::new(jd, delta_t)?;
+            let refraction = target.refraction.filter(|_| endpoints.contains(&jd));
+            let (geometric, apparent) = match self.model {
+                Model::Spa => spa::event_sample(time, location, target.height, refraction),
+                Model::Grena3 => grena3::event_sample(time, location, refraction),
+            };
+            let geometric = geometric.checked()?;
+            // Inversion can round an exact apparent match away from the threshold.
+            if apparent == Some(target.angle) {
+                return Ok(0.0);
+            }
+            Ok(geometric.sin_elevation() - sin_threshold)
+        })
     }
 
     fn geometric_threshold(self, target: ElevationTarget) -> Result<Option<f64>> {

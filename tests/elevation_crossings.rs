@@ -336,6 +336,37 @@ fn missing_crossings_and_invalid_inputs_remain_distinct() {
 
 #[cfg(feature = "jiff")]
 #[test]
+fn refracted_crossing_at_exact_timestamp_is_not_repeated() {
+    use jiff::Timestamp;
+
+    let start: Timestamp = "2024-03-20T07:55:00Z".parse().unwrap();
+    let split: Timestamp = "2024-03-20T08:00:00.123456789Z".parse().unwrap();
+    let end: Timestamp = "2024-03-20T08:05:00Z".parse().unwrap();
+    for (positions, height) in [
+        (SolarPositions::new(), 1500.0),
+        (SolarPositions::grena3(), 0.0),
+    ] {
+        let refraction = Some(RefractionCorrection::standard());
+        let position = positions
+            .at(split, LOCATION, height, DELTA_T, refraction)
+            .unwrap();
+        let target = ElevationTarget {
+            angle: position.elevation_angle(),
+            height,
+            refraction,
+        };
+        let rise = |a, b| {
+            positions
+                .next_elevation_rise(a, b, LOCATION, DELTA_T, target)
+                .unwrap()
+        };
+        assert_eq!(rise(start, split), Some(split));
+        assert_eq!(rise(split, end), None);
+    }
+}
+
+#[cfg(feature = "jiff")]
+#[test]
 fn timestamp_crossings_match_julian_search() {
     use jiff::Timestamp;
 

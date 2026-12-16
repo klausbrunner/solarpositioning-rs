@@ -38,24 +38,7 @@ pub fn solar_position(
 ) -> Result<SolarPosition> {
     check_coordinates(latitude, longitude)?;
 
-    let position = position(parts, latitude, longitude);
-    let e_p = position.elevation;
-
-    // Apply refraction correction if provided and sun is visible
-    let delta_re = refraction.map_or(0.0, |correction| {
-        if e_p > REFRACTION_CUTOFF {
-            refraction_correction(e_p, correction)
-        } else {
-            0.0
-        }
-    });
-
-    let z = PI / 2.0 - e_p - delta_re;
-
-    let azimuth = (position.azimuth(parts) + PI).to_degrees();
-    let zenith = z.to_degrees();
-
-    SolarPosition::new(azimuth, zenith)
+    position(parts, latitude, longitude).solar_position(parts, refraction)
 }
 
 #[inline]
@@ -86,6 +69,30 @@ struct Position {
 }
 
 impl Position {
+    fn solar_position(
+        &self,
+        parts: &TimeDependent,
+        refraction: Option<RefractionCorrection>,
+    ) -> Result<SolarPosition> {
+        let e_p = self.elevation;
+
+        // Apply refraction correction if provided and sun is visible
+        let delta_re = refraction.map_or(0.0, |correction| {
+            if e_p > REFRACTION_CUTOFF {
+                refraction_correction(e_p, correction)
+            } else {
+                0.0
+            }
+        });
+
+        let z = PI / 2.0 - e_p - delta_re;
+
+        let azimuth = (self.azimuth(parts) + PI).to_degrees();
+        let zenith = z.to_degrees();
+
+        SolarPosition::new(azimuth, zenith)
+    }
+
     // Azimuth measured westwards from south.
     fn azimuth(&self, parts: &TimeDependent) -> f64 {
         atan2(
@@ -162,15 +169,31 @@ fn position(parts: &TimeDependent, latitude: f64, longitude: f64) -> Position {
 
 #[allow(clippy::unnecessary_wraps)] // Matches the fallible position-provider contract.
 pub fn event_position(time: JulianDate, location: Location) -> Result<EventPosition> {
+    Ok(event_sample(time, location, None).0)
+}
+
+pub fn event_sample(
+    time: JulianDate,
+    location: Location,
+    refraction: Option<RefractionCorrection>,
+) -> (EventPosition, Option<f64>) {
     let Location {
         latitude,
         longitude,
     } = location;
-    let position = position(&time_dependent(time), latitude, longitude);
+    let parts = time_dependent(time);
+    let position = position(&parts, latitude, longitude);
     // Match the zenith-to-elevation conversion of the public position.
     let zenith = (PI / 2.0 - position.elevation).to_degrees();
-    Ok(EventPosition {
+    let geometric = EventPosition {
         elevation: 90.0 - zenith,
         hour_angle: position.hour_angle.to_degrees(),
-    })
+    };
+    let apparent = refraction.and_then(|correction| {
+        position
+            .solar_position(&parts, Some(correction))
+            .ok()
+            .map(|p| p.elevation_angle())
+    });
+    (geometric, apparent)
 }

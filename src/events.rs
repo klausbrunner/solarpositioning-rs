@@ -26,7 +26,7 @@ use core::ops::RangeInclusive;
 #[cfg(feature = "alloc")]
 use {
     alloc::{collections::BTreeMap, vec::Vec},
-    core::{cell::RefCell, ops::Range},
+    core::ops::Range,
 };
 #[cfg(feature = "jiff")]
 mod jiff;
@@ -108,14 +108,10 @@ where
         if years.is_empty() || *years.start() < -2000 || *years.end() > 6000 {
             return Err(invalid_time("invalid provider year range"));
         }
-        Ok(Self::with_range(
+        Ok(Self {
             provider,
-            TimeRange::new(*years.start(), *years.end()),
-        ))
-    }
-
-    pub(crate) const fn with_range(provider: P, range: TimeRange) -> Self {
-        Self { provider, range }
+            range: TimeRange::new(*years.start(), *years.end()),
+        })
     }
 
     /// Finds the next rising crossing in `(start, end]`, using UT Julian dates.
@@ -189,49 +185,43 @@ where
         delta_t: f64,
         horizon: Horizon,
     ) -> Result<Events<f64>> {
-        let interval = start..end;
-        let cached = self.cached_for_interval(location);
-        let (initial, transits) = cached.prepare_interval(&interval, location, delta_t)?;
-        cached.horizon_events(&interval, location, delta_t, horizon, initial, transits)
+        self.interval(start..end, location, delta_t)?
+            .events(horizon)
     }
 
-    // One location and delta T per query. Hour angle is independent of latitude,
-    // so transit can reuse the same positions as the elevation searches.
     #[cfg(feature = "alloc")]
-    fn cached_for_interval(
+    fn interval<T: SearchTime>(
         &self,
+        interval: Range<T>,
         location: Location,
-    ) -> SolarEvents<impl Fn(JulianDate, Location) -> Result<EventPosition> + '_> {
-        const MAX_CACHED_POSITIONS: usize = 64;
-        let samples = RefCell::new(BTreeMap::new());
-        let provider = move |time: JulianDate, _: Location| {
-            let key = time.julian_date().to_bits();
-            if let Some(&position) = samples.borrow().get(&key) {
-                return Ok(position);
-            }
-            let position = (self.provider)(time, location)?;
-            // Keep the first samples, including the shared interval endpoints.
-            let mut samples = samples.borrow_mut();
-            if samples.len() < MAX_CACHED_POSITIONS {
-                samples.insert(key, position);
-            }
-            Ok(position)
+        delta_t: f64,
+    ) -> Result<Interval<'_, P, T>> {
+        let Range { start, end } = interval;
+        check_coordinates(location.latitude, location.longitude)?;
+        check_interval(self.range, start, end, delta_t)?;
+        // Include boundary crossings without looking outside the provider's UT/TT range.
+        let lookback = start.shift_hours(-TIME_TOLERANCE);
+        let search_start = if check_interval(self.range, lookback, end, delta_t).is_ok() {
+            lookback
+        } else {
+            start
         };
-        SolarEvents::with_range(provider, self.range)
+        Ok(Interval {
+            start,
+            end,
+            search_start,
+            calculator: self,
+            location,
+            delta_t,
+            samples: BTreeMap::new(),
+        })
     }
 
     fn position(&self, jd: f64, location: Location, delta_t: f64) -> Result<EventPosition> {
-        let position = (self.provider)(JulianDate::new(jd, delta_t)?, location)?;
-        if !position.elevation.is_finite() || !position.hour_angle.is_finite() {
-            return Err(Error::ComputationError {
-                message: "non-finite solar position",
-            });
-        }
-        Ok(position)
+        (self.provider)(JulianDate::new(jd, delta_t)?, location)?.checked()
     }
 
-    #[allow(clippy::suboptimal_flops)]
-    pub(crate) fn crossing<T: SearchTime>(
+    fn crossing<T: SearchTime>(
         &self,
         start: T,
         end: T,
@@ -242,16 +232,10 @@ where
     ) -> Result<Option<T>> {
         check_coordinates(location.latitude, location.longitude)?;
         check_elevation_angle(horizon.elevation_angle())?;
-        let horizon = sin(horizon.elevation_angle().to_radians());
-        // Daily rotation contributes about (2*pi/24)^2*cos(latitude) = 0.069*cos(latitude).
-        // Round up to 0.1, with a floor for slower solar motion and parallax at the poles.
-        let cos_latitude = cos(location.latitude.to_radians()).abs();
-        let curvature = 0.1 * cos_latitude + 0.0001;
-        // The hour-angle term in sine of elevation is multiplied by cos(latitude).
-        let roundoff = POSITION_ROUNDOFF + HOUR_ANGLE_ROUNDOFF * cos_latitude;
-        self.search(start, end, delta_t, curvature, roundoff, |jd| {
-            Ok(direction
-                * (sin(self.position(jd, location, delta_t)?.elevation.to_radians()) - horizon))
+        check_interval(self.range, start, end, delta_t)?;
+        let sin_horizon = sin(horizon.elevation_angle().to_radians());
+        find_elevation_crossing(start, end, location.latitude, direction, |jd| {
+            Ok(self.position(jd, location, delta_t)?.sin_elevation() - sin_horizon)
         })
     }
 
@@ -263,80 +247,100 @@ where
         delta_t: f64,
     ) -> Result<Option<T>> {
         check_coordinates(0.0, longitude)?;
-        self.search(start, end, delta_t, 0.1, HOUR_ANGLE_ROUNDOFF, |jd| {
-            Ok(sin(self
-                .position(
-                    jd,
-                    Location {
-                        latitude: 0.0,
-                        longitude,
-                    },
-                    delta_t,
-                )?
-                .hour_angle
-                .to_radians()))
+        check_interval(self.range, start, end, delta_t)?;
+        let location = Location {
+            latitude: 0.0,
+            longitude,
+        };
+        find_transit(start, end, |jd| self.position(jd, location, delta_t))
+    }
+}
+
+// One collection query. The position lookup is bound to the observer and delta T.
+#[cfg(feature = "alloc")]
+struct Interval<'a, P, T> {
+    start: T,
+    end: T,
+    search_start: T,
+    calculator: &'a SolarEvents<P>,
+    location: Location,
+    delta_t: f64,
+    samples: BTreeMap<u64, EventPosition>,
+}
+
+#[cfg(feature = "alloc")]
+impl<P, T> Interval<'_, P, T>
+where
+    P: Fn(JulianDate, Location) -> Result<EventPosition>,
+    T: SearchTime,
+{
+    fn position(&mut self, jd: f64) -> Result<EventPosition> {
+        const MAX_CACHED_POSITIONS: usize = 64;
+        let key = jd.to_bits();
+        if let Some(&position) = self.samples.get(&key) {
+            return Ok(position);
+        }
+        let position = self.calculator.position(jd, self.location, self.delta_t)?;
+        // Keep the first samples, including the shared interval endpoints.
+        if self.samples.len() < MAX_CACHED_POSITIONS {
+            self.samples.insert(key, position);
+        }
+        Ok(position)
+    }
+
+    fn events(mut self, horizon: Horizon) -> Result<Events<T>> {
+        let (initial_sin_elevation, transits) = self.prepare()?;
+        self.horizon_events(horizon, initial_sin_elevation, transits)
+    }
+
+    fn prepare(&mut self) -> Result<(f64, Vec<T>)> {
+        // Hour angle is independent of latitude, so transit can use the same positions.
+        let transits =
+            self.collect(|t, interval| find_transit(t, interval.end, |jd| interval.position(jd)))?;
+        let initial_sin_elevation = self.position(self.start.julian_day())?.sin_elevation();
+        Ok((initial_sin_elevation, transits))
+    }
+
+    fn horizon_events(
+        &mut self,
+        horizon: Horizon,
+        initial_sin_elevation: f64,
+        transits: Vec<T>,
+    ) -> Result<Events<T>> {
+        check_elevation_angle(horizon.elevation_angle())?;
+        let sin_horizon = sin(horizon.elevation_angle().to_radians());
+        let state_at_start = HorizonState::from_difference(initial_sin_elevation - sin_horizon);
+        Ok(Events {
+            start: self.start,
+            end: self.end,
+            state_at_start,
+            rises: self.crossings(sin_horizon, 1.0)?,
+            transits,
+            sets: self.crossings(sin_horizon, -1.0)?,
         })
     }
 
-    fn search<T: SearchTime>(
-        &self,
-        start: T,
-        end: T,
-        delta_t: f64,
-        curvature: f64,
-        roundoff: f64,
-        position: impl Fn(f64) -> Result<f64>,
-    ) -> Result<Option<T>> {
-        check_interval(self.range, start, end, delta_t)?;
-        let hours = start.hours_until(end);
-        if hours == 0.0 {
-            return Ok(None);
-        }
-        // Evaluate exactly the time that will be returned, including timestamp rounding.
-        // Otherwise resuming at a returned crossing can rediscover it.
-        let mut search = CrossingSearch {
-            julian_day: |t| start.at(end, t, hours).julian_day(),
-            position,
-            curvature,
-            roundoff,
-            remaining: MAX_SEARCH_EVALUATIONS,
-        };
-        let b = search.value(hours)?;
-        let a = search.value(0.0)?;
-        let crossing = search.find(0.0, hours, a, b)?;
-        if crossing.is_none() && b == 0.0 {
-            let before = (hours - TIME_TOLERANCE).max(0.0);
-            // The endpoint slope can differ from the chord slope by at most M*w/2.
-            // Use the actual Julian dates to account for timestamp rounding.
-            let width = search.sample_width(before, hours);
-            let curvature_margin = curvature * width * width / 2.0;
-            let rounding_margin = 2.0 * f64::EPSILON;
-            if -search.value(before)? > curvature_margin + rounding_margin {
-                return Ok(Some(end));
-            }
-        }
-        Ok(crossing.map(|t| start.at(end, t, hours)))
+    fn crossings(&mut self, sin_horizon: f64, direction: f64) -> Result<Vec<T>> {
+        self.collect(|t, interval| {
+            find_elevation_crossing(
+                t,
+                interval.end,
+                interval.location.latitude,
+                direction,
+                |jd| Ok(interval.position(jd)?.sin_elevation() - sin_horizon),
+            )
+        })
     }
 
-    #[cfg(feature = "alloc")]
-    fn collect<T: SearchTime>(
-        &self,
-        start: T,
-        end: T,
-        delta_t: f64,
-        next: impl Fn(T) -> Result<Option<T>>,
+    fn collect(
+        &mut self,
+        mut next: impl FnMut(T, &mut Self) -> Result<Option<T>>,
     ) -> Result<Vec<T>> {
-        // Include boundary crossings, without looking outside the provider's UT/TT range.
-        let lookback = start.shift_hours(-TIME_TOLERANCE);
-        let mut cursor = if check_interval(self.range, lookback, end, delta_t).is_ok() {
-            lookback
-        } else {
-            start
-        };
-        let start_jd = start.julian_day();
-        let end_jd = end.julian_day();
+        let mut cursor = self.search_start;
+        let start_jd = self.start.julian_day();
+        let end_jd = self.end.julian_day();
         let mut events = Vec::new();
-        while let Some(time) = next(cursor)? {
+        while let Some(time) = next(cursor, self)? {
             // A timestamp that rounds to the boundary belongs to the following date.
             let jd = time.julian_day();
             if jd >= end_jd {
@@ -344,67 +348,96 @@ where
             }
             cursor = time;
             if jd >= start_jd {
-                if cursor < start {
-                    cursor = start;
+                if cursor < self.start {
+                    cursor = self.start;
                 }
                 events.push(cursor);
             }
         }
         Ok(events)
     }
+}
 
-    // Shared work for all horizons: initial sine of elevation and meridian transits.
-    #[cfg(feature = "alloc")]
-    fn prepare_interval<T: SearchTime>(
-        &self,
-        interval: &Range<T>,
-        location: Location,
-        delta_t: f64,
-    ) -> Result<(f64, Vec<T>)> {
-        check_coordinates(location.latitude, location.longitude)?;
-        check_interval(self.range, interval.start, interval.end, delta_t)?;
-        let transits = self.collect(interval.start, interval.end, delta_t, |t| {
-            self.transit(t, interval.end, location.longitude, delta_t)
-        })?;
-        let initial = sin(self
-            .position(interval.start.julian_day(), location, delta_t)?
-            .elevation
-            .to_radians());
-        Ok((initial, transits))
+impl EventPosition {
+    pub(crate) const fn checked(self) -> Result<Self> {
+        if !self.elevation.is_finite() || !self.hour_angle.is_finite() {
+            return Err(Error::ComputationError {
+                message: "non-finite solar position",
+            });
+        }
+        Ok(self)
     }
 
-    #[cfg(feature = "alloc")]
-    fn horizon_events<T: SearchTime>(
-        &self,
-        interval: &Range<T>,
-        location: Location,
-        delta_t: f64,
-        horizon: Horizon,
-        initial: f64,
-        transits: Vec<T>,
-    ) -> Result<Events<T>> {
-        check_elevation_angle(horizon.elevation_angle())?;
-        let difference = initial - sin(horizon.elevation_angle().to_radians());
-        let state_at_start = if difference.abs() <= HORIZON_STATE_TOLERANCE {
-            HorizonState::OnHorizon
-        } else if difference > 0.0 {
-            HorizonState::Above
-        } else {
-            HorizonState::Below
-        };
-        Ok(Events {
-            start: interval.start,
-            end: interval.end,
-            state_at_start,
-            rises: self.collect(interval.start, interval.end, delta_t, |t| {
-                self.crossing(t, interval.end, location, delta_t, horizon, 1.0)
-            })?,
-            transits,
-            sets: self.collect(interval.start, interval.end, delta_t, |t| {
-                self.crossing(t, interval.end, location, delta_t, horizon, -1.0)
-            })?,
-        })
+    pub(crate) fn sin_elevation(self) -> f64 {
+        sin(self.elevation.to_radians())
     }
+}
+
+fn find_transit<T: SearchTime>(
+    start: T,
+    end: T,
+    mut position: impl FnMut(f64) -> Result<EventPosition>,
+) -> Result<Option<T>> {
+    search(start, end, 0.1, HOUR_ANGLE_ROUNDOFF, |jd| {
+        Ok(sin(position(jd)?.hour_angle.to_radians()))
+    })
+}
+
+// Search a validated interval using a signed difference in sine of elevation.
+#[allow(clippy::suboptimal_flops)]
+pub(crate) fn find_elevation_crossing<T: SearchTime>(
+    start: T,
+    end: T,
+    latitude: f64,
+    direction: f64,
+    mut sine_difference: impl FnMut(f64) -> Result<f64>,
+) -> Result<Option<T>> {
+    // Daily rotation contributes about (2*pi/24)^2*cos(latitude) = 0.069*cos(latitude).
+    // Round up to 0.1, with a floor for slower solar motion and parallax at the poles.
+    let cos_latitude = cos(latitude.to_radians()).abs();
+    let curvature = 0.1 * cos_latitude + 0.0001;
+    // The hour-angle term in sine of elevation is multiplied by cos(latitude).
+    let roundoff = POSITION_ROUNDOFF + HOUR_ANGLE_ROUNDOFF * cos_latitude;
+    search(start, end, curvature, roundoff, |jd| {
+        Ok(direction * sine_difference(jd)?)
+    })
+}
+
+fn search<T: SearchTime>(
+    start: T,
+    end: T,
+    curvature: f64,
+    roundoff: f64,
+    position: impl FnMut(f64) -> Result<f64>,
+) -> Result<Option<T>> {
+    let hours = start.hours_until(end);
+    if hours == 0.0 {
+        return Ok(None);
+    }
+    // Evaluate exactly the time that will be returned, including timestamp rounding.
+    // Otherwise resuming at a returned crossing can rediscover it.
+    let mut search = CrossingSearch {
+        julian_day: |t| start.at(end, t, hours).julian_day(),
+        position,
+        curvature,
+        roundoff,
+        remaining: MAX_SEARCH_EVALUATIONS,
+    };
+    let b = search.value(hours)?;
+    let a = search.value(0.0)?;
+    let crossing = search.find(0.0, hours, a, b)?;
+    if crossing.is_none() && b == 0.0 {
+        let before = (hours - TIME_TOLERANCE).max(0.0);
+        // The endpoint slope can differ from the chord slope by at most M*w/2.
+        // Use the actual Julian dates to account for timestamp rounding.
+        let width = search.sample_width(before, hours);
+        let curvature_margin = curvature * width * width / 2.0;
+        let rounding_margin = 2.0 * f64::EPSILON;
+        if -search.value(before)? > curvature_margin + rounding_margin {
+            return Ok(Some(end));
+        }
+    }
+    Ok(crossing.map(|t| start.at(end, t, hours)))
 }
 
 /// Position relative to a horizon at the beginning of an interval.
@@ -416,6 +449,19 @@ pub enum HorizonState {
     Below,
     /// Within the numerical rounding allowance of the horizon.
     OnHorizon,
+}
+
+#[cfg(feature = "alloc")]
+impl HorizonState {
+    fn from_difference(sine_difference: f64) -> Self {
+        if sine_difference.abs() <= HORIZON_STATE_TOLERANCE {
+            Self::OnHorizon
+        } else if sine_difference > 0.0 {
+            Self::Above
+        } else {
+            Self::Below
+        }
+    }
 }
 
 /// All solar events in an interval with inclusive start and exclusive end.
@@ -525,7 +571,7 @@ struct CrossingSearch<J, F> {
     remaining: usize,
 }
 
-impl<J: Fn(f64) -> f64, F: Fn(f64) -> Result<f64>> CrossingSearch<J, F> {
+impl<J: Fn(f64) -> f64, F: FnMut(f64) -> Result<f64>> CrossingSearch<J, F> {
     fn sample_width(&self, start: f64, end: f64) -> f64 {
         ((self.julian_day)(end) - (self.julian_day)(start)) * 24.0
     }

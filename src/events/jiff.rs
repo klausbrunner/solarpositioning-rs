@@ -85,12 +85,8 @@ where
         delta_t: f64,
         horizon: Horizon,
     ) -> Result<Events<ZonedDateTime>> {
-        let interval = date_interval(date, zone)?;
-        let cached = self.cached_for_interval(location);
-        let (initial, transits) = cached.prepare_interval(&interval, location, delta_t)?;
-        cached
-            .horizon_events(&interval, location, delta_t, horizon, initial, transits)
-            .map(|events| events.into_timezone(zone))
+        let interval = self.interval(date_interval(date, zone)?, location, delta_t)?;
+        Ok(interval.events(horizon)?.into_timezone(zone))
     }
 
     /// Collects a date's events for several horizons, sharing the transit calculation.
@@ -110,22 +106,14 @@ where
         delta_t: f64,
         horizons: impl IntoIterator<Item = Horizon>,
     ) -> Result<Vec<(Horizon, Events<ZonedDateTime>)>> {
-        let interval = date_interval(date, zone)?;
-        let cached = self.cached_for_interval(location);
-        let (initial, transits) = cached.prepare_interval(&interval, location, delta_t)?;
+        let mut interval = self.interval(date_interval(date, zone)?, location, delta_t)?;
+        let (initial_sin_elevation, transits) = interval.prepare()?;
         horizons
             .into_iter()
             .map(|horizon| {
-                cached
-                    .horizon_events(
-                        &interval,
-                        location,
-                        delta_t,
-                        horizon,
-                        initial,
-                        transits.clone(),
-                    )
-                    .map(|events| (horizon, events.into_timezone(zone)))
+                let events =
+                    interval.horizon_events(horizon, initial_sin_elevation, transits.clone())?;
+                Ok((horizon, events.into_timezone(zone)))
             })
             .collect()
     }

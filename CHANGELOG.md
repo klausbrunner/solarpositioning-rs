@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.8.1] - 2026-12-19
+
 ### Changed
 
 - Speed up solar event searches, especially when collecting a day's events.
